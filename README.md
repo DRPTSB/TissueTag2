@@ -4,10 +4,11 @@
 	<img src="https://github.com/DRPTSB/TissueTag2/blob/main/tissueTag2_logo.png" width="300">
 </p>
 
-# TissueTag2: a Jupyter-based image annotation tool for large scale spatial transcriptomics data
+# TissueTag2: a Jupyter-based tissue annotation tool for large scale and consistent analysis of spatial omics datasets
 
-TissueTag2 builds upon the original [TissueTag](https://github.com/Teichlab/TissueTag) image annotation tool with re-architectural changes to support large-scale spatial transcriptomics data and an enhanced user interface for 
-a more seamless annotation experience.
+## Introduction
+
+TissueTag2 is an interactive tissue-space annotation tool designed for seamless integration into Jupyter Notebook pipelines. TissueTag2 works on the image space and is thus compatible with any spatial modality that has a paired fluorescent and brightfield image. 
 
 TissueTag2 consists of two major components:
 
@@ -15,9 +16,7 @@ TissueTag2 consists of two major components:
 
 2) **Mapping annotations to data**: This components converts the pixel based annotations to an hexagonal grid to allow calculation of distances between morphological structures offering continuous annotation. This calculation is dependent of the grid sampling frequency and the number of grid spots that we define as a spatial neighborhood. This is foundational for calculating a morphological axis (OrganAxis, see tutorials).
 
-*Note: A labeled image is an integer array where each pixel value (0,1,2,...) corresponds to an annotated structure.*
-
-We envision this tool as a starting point, so contributions and suggestions are highly appreciated!
+We envision this tool as a starting point for other uses, so contributions and suggestions are highly appreciated!
 
 ## Installation
 
@@ -49,11 +48,13 @@ We supply four examples of usage for TissueTag2 annotations:
    [IBEX annotation tutorial](https://github.com/DRPTSB/TissueTag2/blob/main/Tutorials/demo_flourscent_map_annotations_to_cells.ipynb). Next, we show how one can migrate these annotations to segmented cells and calulcate a morphological axis (OrganAxis) [IBEX mapping annotations tutorial](https://github.com/DRPTSB/TissueTag2/blob/main/Tutorials/demo_flourscent_map_annotations_to_cells.ipynb).
    
 ## Usage on a cluster vs local machine 
-Bokeh interactive plotting required communication between the notebook instance and the browser. 
+Bokeh interactive plotting requires communication between the notebook instance and the browser. 
 We have tested the functionality of TissueTag with jupyter lab or jupyter notebooks but have not yet found a solution that works for jupyter hub.
-In addition SSH tunnelling is not supported as well but if you are accessing the notebook from outside your institute, VPN access should work fine. 
 
 ## How to cite:
 Please cite the GitHub repository for TissueTag2. 
+
+## Previous version:
+TissueTag2 builds upon the principles of its previous version [TissueTag](https://github.com/Teichlab/TissueTag) image annotation tool with major re-architectural changes to support large-scale spatial omics data and an expanded compatibility in various computing platforms while also ensuring reproducibility for a more seamless annotation experience.
 
 
