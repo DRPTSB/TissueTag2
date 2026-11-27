@@ -547,7 +547,10 @@ def label_image_overlay(label_pipe, palette, plot_size=1024, invert_y=False,
         # The hook runs on every re-render and re-applies the toggle state, because HoloViews'
         # ``_update_hover`` restores ``tooltips`` from the ``tools`` opts on each frame update --
         # otherwise an Update/Revert pushing new labels through the Pipe would turn hover back on.
+        hover_plots = {}  # id(plot) -> plot, so toggle changes can be pushed to the frontend
+
         def hover_hook(plot, element):
+            hover_plots[id(plot)] = plot
             for tool in plot.state.tools:
                 if isinstance(tool, HoverTool):
                     original_tooltips.setdefault(tool, tool.tooltips)
@@ -556,6 +559,11 @@ def label_image_overlay(label_pipe, palette, plot_size=1024, invert_y=False,
         def _on_hover_toggle(event):
             for tool in original_tooltips:
                 _apply_hover_state(tool)
+            # In Jupyter, panel < 1.10 does not send bokeh model changes made inside a widget
+            # callback over the notebook comm, so the toggle would silently do nothing. Push the
+            # plot explicitly; this is a no-op when served (panel serve) or when nothing changed.
+            for plot in hover_plots.values():
+                plot.push()
 
         hover_toggle.param.watch(_on_hover_toggle, 'value')
         hooks.append(hover_hook)
