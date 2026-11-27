@@ -9,8 +9,7 @@ import numpy as np
 import pandas as pd
 from PIL import Image, ImageEnhance, ImageOps, ImageColor
 from matplotlib import pyplot as plt
-from matplotlib.patches import Circle
-from matplotlib.collections import PatchCollection, EllipseCollection
+from matplotlib.collections import EllipseCollection
 import h5py
 import gzip
 import tifffile
@@ -18,10 +17,9 @@ import xml.etree.ElementTree as ET
 
 @dataclass
 class TissueTagAnnotation:
-    image: np.array
+    image: np.ndarray
     ppm: float
-    # noinspection type-hints
-    label_image: Optional[np.array] = None
+    label_image: Optional[np.ndarray] = None
     # Note that value 0 in label_image is a special value to indicate no annotation has been assigned
     annotation_map: Optional[dict] = None
     positions: Optional[pd.DataFrame] = None
@@ -64,6 +62,8 @@ class TissueTagAnnotation:
         print("Updating annotation_map...")
         if self.label_image is None:
             self.annotation_map = new_annotation_map
+        elif self.annotation_map is None:
+            raise ValueError("annotation_map is None, so label_image values cannot be remapped.")
         else:
             new_annotation_map = OrderedDict(new_annotation_map)
 
@@ -129,7 +129,7 @@ def load_annotation(file_path):
     if label_image is not None:
         print(f'> loaded label image - size - {str(label_image.shape)}')
     if annotation_map is not None:
-        print(f'> loaded annotation map:')
+        print('> loaded annotation map:')
         print(annotation_map)
     if positions is not None:
         print('> loaded positions')
@@ -157,7 +157,8 @@ def extract_ppm(tiff_file):
         "m": 1e6,
         "mm": 1000.0,
         "um": 1.0,
-        "µm": 1.0,
+        "µm": 1.0,  # micro sign (U+00B5)
+        "μm": 1.0,  # Greek letter mu (U+03BC), which looks identical but is a different character
         "nm": 0.001,
         "pm": 0.000001,
     }
@@ -172,9 +173,9 @@ def extract_ppm(tiff_file):
                     size_x = float(elem.attrib["PhysicalSizeX"])
                     unit = elem.attrib.get("PhysicalSizeXUnit", "µm").strip()
 
-                    microns_per_px = size_x * unit_to_microns.get(
-                        unit.lower(), 1.0
-                    )
+                    if unit.lower() not in unit_to_microns:
+                        raise ValueError(f"Unsupported PhysicalSizeXUnit '{unit}' in {tiff_file}")
+                    microns_per_px = size_x * unit_to_microns[unit.lower()]
                     ppm = 1.0 / microns_per_px
                     return ppm
 
@@ -202,7 +203,7 @@ def extract_ppm(tiff_file):
         raise ValueError("No spatial resolution metadata found")
 
 
-def _open_and_resize_image(path, ppm_image = None, ppm_out = None):
+def _open_and_resize_image(path, ppm_image, ppm_out = None):
     """
     Opens an image from disk and resize based on the ppm_out value. TIFF/OME-TIFF files are opened with tifffile,
     loading the smallest pyramid level that is still at or above ppm_out (if the file is pyramidal), so the image
@@ -212,9 +213,8 @@ def _open_and_resize_image(path, ppm_image = None, ppm_out = None):
     ----------
     path : str or Path
         Path to the image.
-    ppm_image : float, optional
-        Pixels per microns of the input image. If not provided, this will be extracted from the image
-        metadata with info['resolution']. If the metadata is not present, an error will be thrown.
+    ppm_image : float
+        Pixels per microns of the input image.
     ppm_out : float, optional
         Pixels per microns of the output image. If not provided, the image is returned at its native resolution.
 
@@ -255,12 +255,6 @@ def _open_and_resize_image(path, ppm_image = None, ppm_out = None):
     else:
         im = Image.open(path)
         full_width, full_height = im.size
-        if ppm_image is None:
-            try:
-                ppm_image = im.info['resolution'][0]
-                print('found ppm in image metadata!, its - '+str(ppm_image))
-            except:
-                print('could not find ppm in image metadata, please provide ppm value')
 
     # Resize the image if user supplies a ppm_out value
     if ppm_out is None:
@@ -339,8 +333,11 @@ def _read_image_core(
     if positions is not None:
         if isinstance(positions, (str, Path)):
             positions_path = Path(positions)
-            positions = pd.read_parquet(positions_path) if positions_path.suffix == '.parquet' else pd.read_csv(
-                positions_path, index_col=0)
+            if positions_path.suffix == '.parquet':
+                positions = pd.read_parquet(positions_path)
+            else:
+                positions = pd.read_csv(positions_path, sep='\t' if positions_path.suffix == '.tsv' else ',',
+                                        index_col=0)
         else:
             positions = positions.copy()
         positions["pxl_col"] = positions[positions_x_col] / ppm_fullres * ppm_out
@@ -358,7 +355,7 @@ def _read_image_core(
             plt.show()
 
     if annotation_file:
-        width, height = im.shape[:2]
+        height, width = im.shape[:2]
         label_image, annotation_map = import_geojson_annotation(annotation_file, (full_width, full_height),
                                                                 (width, height), flip_y_axis=flip_y_axis)
     else:
@@ -369,7 +366,7 @@ def _read_image_core(
 
 def read_image(
     path,
-    ppm_image,
+    ppm_image = None,
     ppm_out = 1,
     contrast_factor = 1,
     background_image_path = None,
@@ -426,31 +423,31 @@ def read_image(
         TissueTagAnnotation object containing the H&E or fluorescent image
     """
 
+    def increase_contrast(im):
+        # Convert to RGBA and increase contrast (contrast_factor is squared)
+        im = im.convert("RGBA")
+        if contrast_factor == 1:
+            return im
+        return ImageEnhance.Contrast(im).enhance(contrast_factor * contrast_factor)
+
     if ppm_image is None:
         try:
             ppm_image = extract_ppm(path)
-            print('found ppm in image metadata!, its - ' + str(ppm_image))
         except:
-            print('could not find ppm in image metadata, please provide ppm value')
+            raise ValueError('could not find ppm in image metadata, please provide ppm_image')
+        print('found ppm in image metadata!, its - ' + str(ppm_image))
 
     im, ppm_out, full_width, full_height = _open_and_resize_image(path, ppm_image, ppm_out)
-    im = im.convert("RGBA")
-    #increase contrast
-    enhancer = ImageEnhance.Contrast(im)
-    factor = contrast_factor
-    im = enhancer.enhance(factor*factor)
+    im = increase_contrast(im)
 
     if background_image_path:
         im2, ppm_out2, full_width2, full_height2 = _open_and_resize_image(background_image_path, ppm_image, ppm_out)
         if full_width != full_width2 or full_height != full_height2:
             raise ValueError("Background image dimensions do not match the main image.")
 
-        im2 = im2.convert("RGBA")
-        #increase contrast
-        enhancer = ImageEnhance.Contrast(im2)
-        im2 = enhancer.enhance(factor*factor)
+        im2 = increase_contrast(im2)
         # virtual H&E
-        im = simonson_vHE(np.array(im).astype('uint8'), np.array(im2).astype('uint8'))
+        im = simonson_vHE(np.array(im), np.array(im2))
 
     return _read_image_core(
         image=im,
@@ -528,7 +525,9 @@ def read_visium(
         ] if f.exists()),
         None
     )
-    if tissue_positions_file.name.endswith("_list.csv"): # Output from space ranger < 2.0
+    if tissue_positions_file is None:
+        raise FileNotFoundError(f"No tissue_positions file found in {spaceranger_spatial_path}")
+    elif tissue_positions_file.name.endswith("_list.csv"): # Output from space ranger < 2.0
         header = None
         col_names = ['barcode', 'in_tissue', 'array_row', 'array_col', 'pxl_row_in_fullres', 'pxl_col_in_fullres']
     else:
@@ -640,7 +639,9 @@ def read_visium_hd(
         ] if f.exists()),
         None
     )
-    if tissue_positions_file.suffix == ".parquet":
+    if tissue_positions_file is None:
+        raise FileNotFoundError(f"No tissue_positions file found in {bin_spatial_path}")
+    elif tissue_positions_file.suffix == ".parquet":
         df = pd.read_parquet(tissue_positions_file).set_index("barcode")
     elif tissue_positions_file.name.endswith("_list.csv"): # headerless format
         col_names = ['barcode', 'in_tissue', 'array_row', 'array_col', 'pxl_row_in_fullres', 'pxl_col_in_fullres']
@@ -715,7 +716,7 @@ def read_xenium(
         If fluorescence is selected, the channels loaded and the colour of the channels will be based on the
         fluorescence_channels and channel_colours parameters.
         If virtualHE is selected, the first channel will be used as the dapi image and
-        the remaining channels will be stacked ans used as the eosin image.
+        the remaining channels will be stacked and used as the eosin image.
     fluorescence_channels : list, optional
         List of channels to include in the virtual fluorescence image.
     channel_colours: str or list, optional
@@ -773,12 +774,11 @@ def read_xenium(
         channel_colours = "grayscale"
 
     stacked_im = None
-    _ppm_out = ppm_out
     for channel in fluorescence_channels:
-        im, ppm_out, full_width, full_height = _open_and_resize_image(image_files[channel], fullres_ppm, _ppm_out)
+        im, loaded_ppm, full_width, full_height = _open_and_resize_image(image_files[channel], fullres_ppm, ppm_out)
         im = np.array(im)
 
-        low_quantile, high_quantile = np.quantile(im, q=image_quantiles[0]), np.quantile(im, q=image_quantiles[1])
+        low_quantile, high_quantile = np.quantile(im, q=image_quantiles)
         im = np.clip(im.astype(np.float64), low_quantile, high_quantile)
         im = ((im - low_quantile) / (high_quantile - low_quantile) * 255).astype(np.uint8)
 
@@ -794,18 +794,15 @@ def read_xenium(
             if image_output == "virtualHE" and channel == 0:
                 stacked_im = simonson_vHE(np.array(im), stacked_im)
             else:
-                proj_fun = np.max
-                stacked_im = proj_fun(np.stack([stacked_im, np.array(im)], axis = 3), axis = 3)
+                stacked_im = np.maximum(stacked_im, np.array(im))
 
         del(im)
-
-    print(stacked_im.shape)
 
     return _read_image_core(
         image=stacked_im,
         full_size=(full_width, full_height),
         ppm_fullres=1, # Special case as the Xenium cells already have the x,y value adjusted to the full resolution
-        ppm_out=ppm_out,
+        ppm_out=loaded_ppm,
         flip_y_axis=flip_y_axis,
         annotation_file=annotation_file,
         positions=df,
@@ -840,33 +837,18 @@ def simonson_vHE(dapi_image, eosin_image):
     """
 
     k1 = k2 = 0.001
+    background = np.array([0.25, 0.25, 0.25])
+    beta_dapi = np.array([9.147, 6.9215, 1.0])
+    beta_eosin = np.array([0.1, 15.8, 0.3])
 
-    background = [0.25, 0.25, 0.25]
+    dapi = dapi_image[:, :, 0, np.newaxis].astype(np.float64)
+    eosin = eosin_image[:, :, 0, np.newaxis].astype(np.float64)
 
-    beta_DAPI = [9.147, 6.9215, 1.0]
+    rgb = background + (1 - background) * np.exp(-k1 * beta_dapi * dapi - k2 * beta_eosin * eosin)
+    alpha = np.ones(rgb.shape[:2] + (1,))
+    new_image = (np.concatenate([rgb, alpha], axis=-1) * 255).astype(np.uint8)
 
-    beta_eosin = [0.1, 15.8, 0.3]
-
-    dapi_image = dapi_image.astype('float64')
-    eosin_image = eosin_image.astype('float64')
-
-    dapi_image = dapi_image[:,:,0]
-    eosin_image = eosin_image[:,:,0]
-
-    print(dapi_image.shape)
-
-    # create the virtual H&E image
-    new_image = np.empty([dapi_image.shape[0], dapi_image.shape[1], 4])
-    new_image[:, :, 0] = background[0] + (1 - background[0]) * np.exp(
-        - k1 * beta_DAPI[0] * dapi_image - k2 * beta_eosin[0] * eosin_image)
-    new_image[:, :, 1] = background[1] + (1 - background[1]) * np.exp(
-        - k1 * beta_DAPI[1] * dapi_image - k2 * beta_eosin[1] * eosin_image)
-    new_image[:, :, 2] = background[2] + (1 - background[2]) * np.exp(
-        - k1 * beta_DAPI[2] * dapi_image - k2 * beta_eosin[2] * eosin_image)
-    new_image[:, :, 3] = 1
-    new_image = new_image * 255
-
-    return new_image.astype('uint8')
+    return new_image
 
 
 def add_circles(ax, x, y, diameter, colour, alpha=1.0):
@@ -898,6 +880,13 @@ def add_circles(ax, x, y, diameter, colour, alpha=1.0):
         offsets=np.column_stack([x, y]), offset_transform=ax.transData,
         facecolors=colour, edgecolors=colour, alpha=alpha,
     ))
+
+    # EllipseCollection only counts the circle centres in the axes limits. Add the circle edges as well, so
+    # circles near the image border are fully visible, as they were with Circle patches.
+    if len(x) > 0:
+        radius = diameter / 2
+        ax.update_datalim([(np.min(x) - radius, np.min(y) - radius), (np.max(x) + radius, np.max(y) + radius)])
+        ax.autoscale_view()
 
 
 def plot_10x_spatial_image(
@@ -945,14 +934,8 @@ def plot_10x_spatial_image(
 
     marker_size_pixels = target_diameter_um * ppm
 
-    # Adapting scanpy implementation to plot the points
-    zipped = np.broadcast(positions["pxl_col"], positions["pxl_row"], marker_size_pixels * 0.5)
-    patches = [Circle((x_, y_), s_) for x_, y_, s_ in zipped]
-    collection = PatchCollection(patches)
-    collection.set_facecolor("green")
-    collection.set_edgecolor("green")
-    collection.set_alpha(1)
-    ax1.add_collection(collection)
+    # Plot each spot as a circle of its real diameter
+    add_circles(ax1, positions["pxl_col"], positions["pxl_row"], marker_size_pixels, "green")
 
     ax1.set_title(f"{technology} Spatial Data (PPM: {ppm:.2f}"
                   f", {'Bin' if 'visium' in technology.lower() else 'Cell centroid'} size: {target_diameter_um}um"
@@ -998,13 +981,9 @@ def plot_10x_spatial_image(
 
     marker_size_pixels = (target_diameter_um * ppm)
 
-    zipped_blowup = np.broadcast(df_blowup_adj["pxl_col"], df_blowup_adj["pxl_row"], marker_size_pixels * blowup_marker_multiplier)
-    patches_blowup = [Circle((x_, y_), s_) for x_, y_, s_ in zipped_blowup]
-    collection_blowup = PatchCollection(patches_blowup)
-    collection_blowup.set_facecolor("green")
-    collection_blowup.set_edgecolor("green")
-    collection_blowup.set_alpha(0.25)
-    ax2.add_collection(collection_blowup)
+    # blowup_marker_multiplier scales the circle radius, so double it to get the diameter
+    add_circles(ax2, df_blowup_adj["pxl_col"], df_blowup_adj["pxl_row"],
+                2 * marker_size_pixels * blowup_marker_multiplier, "green", alpha=0.25)
 
     # Draw a rectangle on the main plot (ax1)
     rect = matplotlib.patches.Rectangle(
@@ -1056,10 +1035,9 @@ def import_geojson_annotation(geojson_path, ori_shape, im_shape, sort_features=T
     """
 
     try:
-        import rasterio
         from rasterio import features, transform
     except ImportError as e:
-        raise ImportError("rasterio is needed for GeoJSON export.") from e
+        raise ImportError("rasterio is needed for GeoJSON import.") from e
 
     annotation_geometries = []
 
@@ -1093,20 +1071,23 @@ def import_geojson_annotation(geojson_path, ori_shape, im_shape, sort_features=T
     if sort_features:
         annotation_geometries.sort(key=lambda x: x['area'], reverse=True)
 
-    out_transform = transform.from_bounds(0, 0, ori_shape[0], ori_shape[1], im_shape[1], im_shape[0])
+    ori_width, ori_height = ori_shape
+    width, height = im_shape
+
+    # Map GeoJSON coordinates (pixels of the original image) onto the pixel grid of the stored image
+    out_transform = transform.from_bounds(0, 0, ori_width, ori_height, width, height)
 
     annotation_class = list(annotation_map.keys())
     shapes_gen = ((item['geom'], annotation_class.index(item['anno'])+1) for item in annotation_geometries)
 
     label_image = features.rasterize(
         shapes=shapes_gen,
-        out_shape=im_shape,
+        out_shape=(height, width),  # rasterio expects (rows, columns)
         transform=out_transform,
         fill=0,
         all_touched=True,
         dtype=np.uint8
     )
-    print(label_image.shape)
 
     if not flip_y_axis:
         label_image = np.flipud(label_image)
