@@ -1224,7 +1224,7 @@ def gene_labels_from_adata(adata, gene_markers, tissue_tag_annotation, diameter,
         TissueTagAnnotation object with updated label_image based on the gene expression if copy is True,
         otherwise None.
     """
-    from scanpy.get import obs_df
+    from scipy.sparse import issparse
     from scanpy.preprocessing import normalize_total
 
     tissue_tag_annotation = cp.deepcopy(tissue_tag_annotation) if copy else tissue_tag_annotation
@@ -1280,9 +1280,11 @@ def gene_labels_from_adata(adata, gene_markers, tissue_tag_annotation, diameter,
             if GeneIndex.size == 0:
                 print(f"Warning: Gene {gene} not found in AnnData. Skipping.")
                 continue
+            elif GeneIndex.size > 1:
+                print(f"Warning: Gene {gene} appears {GeneIndex.size} times in var_names. Using the first.")
 
-            # obs_df returns a dense 1D array.
-            GeneData = obs_df(adata, keys=[gene])[gene].to_numpy()
+            gene_column = adata.X[:, GeneIndex[0]]
+            GeneData = (gene_column.toarray() if issparse(gene_column) else np.asarray(gene_column)).ravel()
             nonzero_indices = np.where(GeneData > 0)[0]
 
             if len(nonzero_indices) == 0:
