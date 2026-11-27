@@ -20,19 +20,16 @@ from bokeh.models import CustomJSHover, FreehandDrawTool, HoverTool, PolyDrawToo
 from holoviews.operation import datashader as hd
 from holoviews.streams import Pipe
 from matplotlib import pyplot as plt
-from matplotlib.patches import Circle
-from matplotlib.collections import PatchCollection
 from packaging import version
-from skimage import feature, future
+from skimage import feature
 from skimage.draw import polygon, disk
 from skimage.future import trainable_segmentation
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.exceptions import NotFittedError
-from scanpy.preprocessing import normalize_total
 from tinybrain import downsample_segmentation
 
-from tissue_tag.io import TissueTagAnnotation
+from tissue_tag.io import TissueTagAnnotation, add_circles
 from tissue_tag.organaxis import get_annotations_for_objects
 
 hv.extension('bokeh')
@@ -216,19 +213,11 @@ def create_icon(name, colour):
     size = (30, 30)
 
     if isinstance(colour, str):
-        # Create a temporary 1x1 image to convert color name to RGB
-        temp_img = Image.new("RGB", (1, 1), colour)
-        colour = temp_img.getpixel((0, 0))
-    else:
-        colour = colour
+        colour = ImageColor.getrgb(colour)[:3]
 
     # Create a new image with the specified background color
     image = Image.new('RGB', size, color=colour)
     draw = ImageDraw.Draw(image)
-
-    # Calculate font size if not provided
-    if font_size is None:
-        font_size = int(min(size) * 0.4)
 
     # Try to use the specified font, fallback to default if not available
     font = ImageFont.truetype(font_path, font_size)
@@ -486,12 +475,13 @@ def label_image_overlay(label_pipe, palette, plot_size=1024, invert_y=False,
         label 2, which invents classes that were never annotated.
     opacity_param_object: panel.widgets.FloatSlider, optional
         Slider whose value drives the overlay alpha. Default is None.
-    annotation_toggle_param_object: panel.widgets.CheckBoxGroup, optional
-        Checkbox group whose ``value`` controls which annotations are shown. Excluded annotations
-        are masked out of the rendered overlay (their pixels are treated as background/transparent)
-        without touching the underlying label_image. Must be used together with ``annotation_names``.
+    annotation_toggle_param_object: param.Parameterized, optional
+        Object (from ``build_annotation_toggle_widget``) whose ``value`` controls which annotations are
+        shown. Excluded annotations are masked out of the rendered overlay (their pixels are treated as
+        background/transparent) without touching the underlying label_image. Must be used together with
+        ``annotation_names``.
         Default is None (all annotations always shown).
-    annotation_names: list of str, optional`
+    annotation_names: list of str, optional
         Names of the annotations in ``annotation_map`` order, so that ``annotation_names[i]`` is the name
         of the annotation with value ``i + 1``. Required if ``annotation_toggle_param_object`` is given.
     hover_toggle_param_object: panel.widgets.Toggle, optional
@@ -509,7 +499,7 @@ def label_image_overlay(label_pipe, palette, plot_size=1024, invert_y=False,
     valid_aggregators = ('max', 'mode', 'min', 'first', 'last')
     if annotation_aggregator not in valid_aggregators:
         raise ValueError(
-            f"label_aggregator must be one of {valid_aggregators!r}, got {annotation_aggregator!r}. "
+            f"annotation_aggregator must be one of {valid_aggregators!r}, got {annotation_aggregator!r}. "
             "In particular 'mean' (the datashader default) is invalid here: averaging label "
             "values produces classes that were never annotated, e.g. mean(1, 3) == 2."
         )
@@ -521,9 +511,8 @@ def label_image_overlay(label_pipe, palette, plot_size=1024, invert_y=False,
             visible_names = annotation_names if value is None else value
             hidden_values = [name_to_value[name] for name in annotation_names if name not in visible_names]
             if hidden_values:
-                lut = np.arange(np.iinfo(data.dtype).max + 1, dtype=data.dtype)
-                lut[hidden_values] = 0
-                data = lut[data]
+                # Treat pixels of hidden annotations as background (0) in the rendered copy only.
+                data = np.where(np.isin(data, hidden_values), 0, data)
             return label_image_element(data, invert_y=invert_y)
 
         anno = hv.DynamicMap(
@@ -661,6 +650,31 @@ def clear_draw_stream(stream):
                       "idempotently on the next update.")
 
 
+def fill_path(label_image, xs, ys, value):
+    """
+    Helper function to fill the area enclosed by one drawn path with a label value (in place).
+
+    Parameters
+    ----------
+    label_image: numpy.ndarray
+        2D integer array of label values. Updated in place.
+    xs: list of float
+        x co-ordinates of the drawn path.
+    ys: list of float
+        y co-ordinates of the drawn path.
+    value: int
+        Label value to fill the enclosed area with.
+
+    Returns
+    -------
+    None
+    """
+
+    # `shape` clips the polygon to the image, so parts of a stroke drawn outside it are ignored.
+    rr, cc = polygon(np.asarray(ys, dtype=int), np.asarray(xs, dtype=int), shape=label_image.shape)
+    label_image[rr, cc] = value
+
+
 # Annotation functions
 
 def annotator(tissue_tag_annotation, plot_size=1024, invert_y=False, use_datashader=False,
@@ -764,21 +778,13 @@ def annotator(tissue_tag_annotation, plot_size=1024, invert_y=False, use_datasha
 
         update_button.disabled = True
 
-        previous_labels = tissue_tag_annotation.label_image.copy()
+        previous_labels = tissue_tag_annotation.label_image
         # Work on a copy: param compares old/new values, so pushing the same array object back
         # through the Pipe may not fire a redraw.
         updated_labels = tissue_tag_annotation.label_image.copy()
-        for idx, a in enumerate(render_dict.keys()):
-            if render_dict[a].data['xs']:
-                for o in range(len(render_dict[a].data['xs'])):
-                    x = np.array(render_dict[a].data['xs'][o]).astype(int)
-                    y = np.array(render_dict[a].data['ys'][o]).astype(int)
-                    rr, cc = polygon(y, x)
-                    inshape = np.where(
-                        np.array(tissue_tag_annotation.label_image.shape[0] > rr) & np.array(0 < rr) & np.array(
-                            tissue_tag_annotation.label_image.shape[1] > cc) & np.array(
-                            0 < cc))[0]
-                    updated_labels[rr[inshape], cc[inshape]] = idx + 1
+        for label_value, stream in enumerate(render_dict.values(), start=1):
+            for xs, ys in zip(stream.data['xs'], stream.data['ys']):
+                fill_path(updated_labels, xs, ys, label_value)
 
         tissue_tag_annotation.label_image = updated_labels
 
@@ -835,15 +841,17 @@ def rgb_from_labels(tissue_tag_annotation):
         Annotation image.
     """
 
-    labelimage_rgb = np.zeros(
-        (tissue_tag_annotation.label_image.shape[0], tissue_tag_annotation.label_image.shape[1], 4),
-        dtype=np.uint8
-    )
-
+    # Row v of colour_lut is the RGBA colour for label value v. Row 0 (no annotation) and any
+    # value without an entry in annotation_map stay transparent. The table covers up to
+    # label_image.max() so every label value can be looked up, even ones not in annotation_map.
     colours = list(tissue_tag_annotation.annotation_map.values())
+    colour_lut = np.zeros((max(tissue_tag_annotation.label_image.max(), len(colours)) + 1, 4), dtype=np.uint8)
     for c in range(len(colours)):
         color = ImageColor.getcolor(colours[c], "RGBA")
-        labelimage_rgb[tissue_tag_annotation.label_image == c + 1, 0:4] = np.array(color, dtype=np.uint8)
+        colour_lut[c + 1, 0:4] = np.array(color, dtype=np.uint8)
+
+    # Indexing the table with the label image colours every pixel in a single pass.
+    labelimage_rgb = colour_lut[tissue_tag_annotation.label_image]
 
     return labelimage_rgb
 
@@ -917,7 +925,8 @@ def pixel_label_classifier(tissue_tag_annotation, classifier="RandomForest", thr
                             intensity=True, edges=True, texture=True,
                             sigma_min=sigma_min, sigma_max=sigma_max, channel_axis=-1)  # Process all channels together
 
-    image = tissue_tag_annotation.image
+    # The alpha channel is not used: only the RGB channels are passed to the classifier.
+    image = np.ascontiguousarray(tissue_tag_annotation.image[..., :3])
     label_image = tissue_tag_annotation.label_image
 
     if downsampling_factor > 1:
@@ -989,12 +998,11 @@ def overlay_labels(im1, im2, alpha=0.8, show=True):
     """
 
     # Generate overlay image
-    plt.rcParams["figure.figsize"] = [10, 10]
-    plt.rcParams["figure.dpi"] = 100
     out_img = np.zeros(im1.shape, dtype=im1.dtype)
     out_img[:, :, :] = (alpha * im1[:, :, :]) + ((1 - alpha) * im2[:, :, :])
     out_img[:, :, 3] = 255
     if show:
+        plt.figure(figsize=(10, 10), dpi=100)
         plt.imshow(out_img, origin='lower')
 
     return None if show else out_img
@@ -1112,7 +1120,7 @@ def segmenter(tissue_tag_annotation, plot_size=1024, invert_y=False, use_datasha
 
         update_button.disabled = True
 
-        previous_label = tissue_tag_annotation.label_image.copy()
+        previous_label = tissue_tag_annotation.label_image
         previous_annotation_map = tissue_tag_annotation.annotation_map.copy()
 
         updated_labels = tissue_tag_annotation.label_image.copy()
@@ -1120,16 +1128,11 @@ def segmenter(tissue_tag_annotation, plot_size=1024, invert_y=False, use_datasha
         existing_object_count = len(tissue_tag_annotation.annotation_map.keys()) + 1
 
         if erase_object.data['xs']:
-            for o in range(len(erase_object.data['xs'])):
-                x = np.array(erase_object.data['xs'][o]).astype(int)
-                y = np.array(erase_object.data['ys'][o]).astype(int)
-                rr, cc = polygon(y, x)
-                inshape = (updated_labels.shape[0] > rr) & (0 < rr) & \
-                          (updated_labels.shape[1] > cc) & (0 < cc)
-                updated_labels[rr[inshape], cc[inshape]] = 0
+            for xs, ys in zip(erase_object.data['xs'], erase_object.data['ys']):
+                fill_path(updated_labels, xs, ys, 0)
 
         if draw_object.data['xs']:
-            for o in range(len(draw_object.data['xs'])):
+            for o, (xs, ys) in enumerate(zip(draw_object.data['xs'], draw_object.data['ys'])):
                 label_value = existing_object_count + o
                 if label_value > max_labels:
                     warnings.warn(
@@ -1138,12 +1141,7 @@ def segmenter(tissue_tag_annotation, plot_size=1024, invert_y=False, use_datasha
                     )
                     break
 
-                x = np.array(draw_object.data['xs'][o]).astype(int)
-                y = np.array(draw_object.data['ys'][o]).astype(int)
-                rr, cc = polygon(y, x)
-                inshape = (updated_labels.shape[0] > rr) & (0 < rr) & \
-                          (updated_labels.shape[1] > cc) & (0 < cc)
-                updated_labels[rr[inshape], cc[inshape]] = label_value
+                fill_path(updated_labels, xs, ys, label_value)
 
                 # Record the colour this object was actually drawn in, taken from the fixed
                 # palette rather than picked at random, so annotation_map and the rendered
@@ -1218,6 +1216,8 @@ def gene_labels_from_adata(adata, gene_markers, tissue_tag_annotation, diameter,
         TissueTagAnnotation object with updated label_image based on the gene expression if copy is True,
         otherwise None.
     """
+    from scanpy.get import obs_df
+    from scanpy.preprocessing import normalize_total
 
     tissue_tag_annotation = cp.deepcopy(tissue_tag_annotation) if copy else tissue_tag_annotation
 
@@ -1241,8 +1241,8 @@ def gene_labels_from_adata(adata, gene_markers, tissue_tag_annotation, diameter,
         tissue_tag_annotation.annotation_map["unassigned"] = unassigned_colour
         tissue_tag_annotation.annotation_map.move_to_end("unassigned", last=False)
 
-    # Filter adata to match df indices
-    adata = adata[tissue_tag_annotation.positions.index.intersection(adata.obs.index)]
+    # Filter adata to match df indices. Copy so normalize_total below works on a real object, not a view.
+    adata = adata[tissue_tag_annotation.positions.index.intersection(adata.obs.index)].copy()
     r = diameter / 2 * tissue_tag_annotation.ppm
 
     # Extract coordinates
@@ -1259,7 +1259,10 @@ def gene_labels_from_adata(adata, gene_markers, tissue_tag_annotation, diameter,
     # Assign labels based on gene expression
     for label, gene_list in gene_markers.items():
         # Get the expected color for the marker
-        label_color = tissue_tag_annotation.annotation_map.get(label, "N/A")
+        if label not in tissue_tag_annotation.annotation_map:
+            print(f"🧬 Warning: skipping label '{label}' as it is missing from the annotation map.")
+            continue
+        label_color = tissue_tag_annotation.annotation_map[label]
         print(f"🧬 Processing label: '{label}' | Color: {label_color} | Genes: {[gene for gene, _ in gene_list]}")
 
         combined_gene_indices = []
@@ -1270,7 +1273,8 @@ def gene_labels_from_adata(adata, gene_markers, tissue_tag_annotation, diameter,
                 print(f"Warning: Gene {gene} not found in AnnData. Skipping.")
                 continue
 
-            GeneData = adata.X[:, GeneIndex].todense().A1  # Flatten to 1D array
+            # obs_df returns a dense 1D array.
+            GeneData = obs_df(adata, keys=[gene])[gene].to_numpy()
             nonzero_indices = np.where(GeneData > 0)[0]
 
             if len(nonzero_indices) == 0:
@@ -1283,11 +1287,9 @@ def gene_labels_from_adata(adata, gene_markers, tissue_tag_annotation, diameter,
                 "expression": GeneData[nonzero_indices]
             })
 
-            # Shuffle within expression levels to avoid spatial artifacts
-            gene_df = gene_df.groupby("expression", group_keys=False).apply(lambda x: x.sample(frac=1))
-
-            # Now sort by expression descending
-            gene_df_sorted = gene_df.sort_values("expression", ascending=False)
+            # Shuffle, then sort by expression descending. The stable sort keeps the shuffled order
+            # within equal expression levels, which avoids spatial artifacts when picking the top N.
+            gene_df_sorted = gene_df.sample(frac=1).sort_values("expression", ascending=False, kind="stable")
 
             # Take top N
             actual_top_n = min(top_n, len(gene_df_sorted))
@@ -1304,7 +1306,7 @@ def gene_labels_from_adata(adata, gene_markers, tissue_tag_annotation, diameter,
                 label_value = idx
 
         for coor in tissue_tag_annotation.positions.loc[list(combined_gene_indices), ["pxl_row", "pxl_col"]].to_numpy():
-            labels[disk((coor[0], coor[1]), r)] = label_value + 1
+            labels[disk((coor[0], coor[1]), r, shape=labels.shape)] = label_value + 1
 
     tissue_tag_annotation.label_image = labels
 
@@ -1336,28 +1338,25 @@ def background_labels_intensity(shape, imarray, r, intensity_threshold=230, grid
         Array containing the background labels.
     """
 
-    # Convert RGBA to grayscale using only RGB channels
-    if imarray.shape[-1] == 4:  # RGBA
-        grayscale = np.dot(imarray[..., :3], [0.2989, 0.5870, 0.1140])  # Standard grayscale conversion
-    elif imarray.shape[-1] == 3:  # RGB
-        grayscale = np.dot(imarray, [0.2989, 0.5870, 0.1140])
-    else:
+    if imarray.shape[-1] not in (3, 4):
         raise ValueError("Unexpected number of channels in imarray.")
 
-    # Identify bright pixels in the grayscale image (background areas)
-    background_mask = grayscale > intensity_threshold
-
     training_labels = np.zeros(shape, dtype=np.uint8)
-    grid = square_grid(r, shape, grid_unit_size).T
+    grid = square_grid(r, shape, grid_unit_size).T.astype(int)
 
-    print(imarray.shape)
+    # Keep only grid points that fall inside the image (column 0 is x, column 1 is y)
+    grid = grid[(grid[:, 1] < imarray.shape[0]) & (grid[:, 0] < imarray.shape[1])]
 
-    for coor in grid:
-        y, x = int(coor[1]), int(coor[0])  # Ensure integer indices
-        if y >= background_mask.shape[0] or x >= background_mask.shape[1]:  # Avoid out-of-bounds indexing
-            continue
-        if np.any(background_mask[y, x]):  # Use `.any()` if needed
-            training_labels[disk((y, x), r, shape=shape)] = label
+    # Convert to grayscale only at the grid points instead of for the whole image.
+    # Only the RGB channels are used, so this works for both RGB and RGBA images.
+    grayscale = np.dot(imarray[grid[:, 1], grid[:, 0], :3], [0.2989, 0.5870, 0.1140])
+
+    # Identify grid points on bright pixels (background areas)
+    background_grid = grid[grayscale > intensity_threshold]
+
+    for coor in background_grid:
+        y, x = coor[1], coor[0]
+        training_labels[disk((y, x), r, shape=shape)] = label
 
     return training_labels
 
@@ -1496,7 +1495,7 @@ def plot_cell_label_annotations(tissue_tag_annotation, cell_diameter=5.0, annota
 
     if tissue_tag_annotation.positions is None:
         raise ValueError("Positions data frame is missing. Please provide positions data frame.")
-    if annotation_column not in tissue_tag_annotation.positions.columns is None:
+    if annotation_column not in tissue_tag_annotation.positions.columns:
         raise ValueError("Annotation column in posititions data frame is missing. Please assign annotation to cells first.")
 
     fig, ax = plt.subplots(figsize=(10, 10), dpi = 100)
@@ -1509,13 +1508,8 @@ def plot_cell_label_annotations(tissue_tag_annotation, cell_diameter=5.0, annota
     marker_size_pixels = cell_diameter * tissue_tag_annotation.ppm
     for ann, color in tissue_tag_annotation.annotation_map.items():
         selected_position = tissue_tag_annotation.positions[tissue_tag_annotation.positions[annotation_column] == ann]
-        zipped = np.broadcast(selected_position["pxl_col"], selected_position["pxl_row"], marker_size_pixels * 0.5)
-        patches = [Circle((x_, y_), s_) for x_, y_, s_ in zipped]
-        collection = PatchCollection(patches)
-        collection.set_facecolor(color)
-        collection.set_edgecolor(color)
-        collection.set_alpha(1-alpha)
-        ax.add_collection(collection)
+        add_circles(ax, selected_position["pxl_col"], selected_position["pxl_row"], marker_size_pixels, color,
+                    alpha=1 - alpha)
 
     plt.show()
     plt.close(fig)

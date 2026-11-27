@@ -10,7 +10,7 @@ import pandas as pd
 from PIL import Image, ImageEnhance, ImageOps, ImageColor
 from matplotlib import pyplot as plt
 from matplotlib.patches import Circle
-from matplotlib.collections import PatchCollection
+from matplotlib.collections import PatchCollection, EllipseCollection
 import h5py
 import gzip
 import tifffile
@@ -867,6 +867,37 @@ def simonson_vHE(dapi_image, eosin_image):
     new_image = new_image * 255
 
     return new_image.astype('uint8')
+
+
+def add_circles(ax, x, y, diameter, colour, alpha=1.0):
+    """
+    Draws filled circles of a given diameter at the x, y positions.
+
+    Parameters
+    ----------
+    ax: matplotlib.axes.Axes
+        Axes to draw the circles on.
+    x, y: array-like
+        Centres of the circles, in data (pixel) co-ordinates.
+    diameter: float
+        Diameter of the circles, in data (pixel) units.
+    colour: str
+        Fill and edge colour of the circles.
+    alpha: float, optional
+        Transparency of the circles. Defaults to 1.0.
+
+    Returns
+    -------
+    None
+    """
+
+    # A single EllipseCollection is much faster to draw than one Circle patch per position.
+    # units='xy' sizes the circles in data units, so they scale with the image like Circle patches.
+    ax.add_collection(EllipseCollection(
+        widths=diameter, heights=diameter, angles=0, units='xy',
+        offsets=np.column_stack([x, y]), offset_transform=ax.transData,
+        facecolors=colour, edgecolors=colour, alpha=alpha,
+    ))
 
 
 def plot_10x_spatial_image(
