@@ -11,6 +11,7 @@ import skimage.draw
 import scipy.ndimage
 from scipy.spatial import cKDTree
 from skimage.filters.rank import majority
+import warnings
 
 
 Image.MAX_IMAGE_PIXELS = None
@@ -440,6 +441,9 @@ def calculate_distance_to_annotations(grid_df, knn=5, logscale=False, annotation
                 dist_to_annotations[c] = distances  # No need to take mean if only one neighbor
             else:
                 dist_to_annotations[c] = np.mean(distances, axis=1)
+        else:
+            warnings.warn(f"'{c}' has only {int(np.sum(indextmp))} grid points (≤ knn={knn}): "
+                          f"distances to '{c}' were not calculated")
 
     for c in categories:
         if logscale:
