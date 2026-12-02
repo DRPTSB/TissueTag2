@@ -10,6 +10,9 @@ import skimage.transform
 import skimage.draw
 import scipy.ndimage
 from scipy.spatial import cKDTree
+from skimage.filters.rank import majority
+import warnings
+
 
 Image.MAX_IMAGE_PIXELS = None
 
@@ -309,9 +312,8 @@ def generate_grid_from_annotation(tissue_tag_annotation, grid_unit_size, ppm_out
     df = pd.DataFrame(positions, columns=['x', 'y'])
     df['index'] = df.index
 
-    anno_orig = skimage.transform.resize(tissue_tag_annotation.label_image, tissue_tag_annotation.label_image.shape[:2],
-                                         preserve_range=True).astype('uint8')
-    filtered_image = scipy.ndimage.median_filter(anno_orig, footprint=kernel)
+    anno_orig = tissue_tag_annotation.label_image.astype('uint8')
+    filtered_image = majority(anno_orig, footprint=kernel.astype('uint8'))
 
     median_values = [filtered_image[int(point[1]), int(point[0])] for point in positions]
     annotation_label_list = {i + 1: v for i, v in enumerate(tissue_tag_annotation.annotation_map.keys())}
@@ -439,6 +441,9 @@ def calculate_distance_to_annotations(grid_df, knn=5, logscale=False, annotation
                 dist_to_annotations[c] = distances  # No need to take mean if only one neighbor
             else:
                 dist_to_annotations[c] = np.mean(distances, axis=1)
+        else:
+            warnings.warn(f"'{c}' has only {int(np.sum(indextmp))} grid points (≤ knn={knn}): "
+                          f"distances to '{c}' were not calculated")
 
     for c in categories:
         if logscale:
