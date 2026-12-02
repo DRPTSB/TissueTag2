@@ -1405,16 +1405,16 @@ def square_grid(spot_size, shape, grid_unit_size):
     return positions
 
 
-def median_filter(tissue_tag_annotation, filter_radius=10, downsampling_factor=1, copy=False):
+def majority_filter(tissue_tag_annotation, filter_radius=10, downsampling_factor=1, copy=False):
     """
-    Apply a median filter to the label image of the TissueTagAnnotation object.
+    Apply a majority filter to the label image of the TissueTagAnnotation object.
 
     Parameters
     ----------
     tissue_tag_annotation : TissueTagAnnotation
         TissueTagAnnotation object with label_image.
     filter_radius : int, optional
-        Radius of the median filter. Default is 10.
+        Radius of the majority filter. Default is 10.
     downsampling_factor: integer, optional
         Downsampling factor to resize label_image prior to running the median filter. Default value of 1 means no downsampling is performed.
     copy: bool, optional
@@ -1426,8 +1426,8 @@ def median_filter(tissue_tag_annotation, filter_radius=10, downsampling_factor=1
         TissueTagAnnotation object with filtered label_image if copy is True,otherwise None.
     """
 
-    from skimage.filters import median
-    from skimage.morphology import disk
+    from skimage.filters.rank import majority
+    from skimage.morphology import disk as disk_footprint
 
     tissue_tag_annotation = cp.deepcopy(tissue_tag_annotation) if copy else tissue_tag_annotation
     label_image_shape = tissue_tag_annotation.label_image.shape
@@ -1438,7 +1438,7 @@ def median_filter(tissue_tag_annotation, filter_radius=10, downsampling_factor=1
         tissue_tag_annotation.label_image = downsample_segmentation(tissue_tag_annotation.label_image,
                                                                     (downsampling_factor, downsampling_factor))[0]
 
-    tissue_tag_annotation.label_image = median(tissue_tag_annotation.label_image, footprint=disk(r))
+    tissue_tag_annotation.label_image = majority(tissue_tag_annotation.label_image, footprint=disk_footprint(r))
 
     if downsampling_factor > 1:
         tissue_tag_annotation.label_image = cv2.resize(tissue_tag_annotation.label_image, label_image_shape[::-1],
