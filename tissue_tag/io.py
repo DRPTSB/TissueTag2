@@ -267,6 +267,32 @@ def _open_and_resize_image(path, ppm_image, ppm_out = None):
     return im, ppm_out, full_width, full_height
 
 
+def _quantile_rescale_image(image, quantiles=(0.05, 0.999)):
+    """
+    Linearly rescales an image to 8-bit, so that the given quantiles map to 0 and 255. Values outside the
+    quantiles are clipped.
+
+    Parameters
+    ----------
+    image : numpy.ndarray
+        Image to rescale, e.g. a 16-bit fluorescence channel.
+    quantiles : tuple, optional
+        Lower and upper quantiles that map to 0 and 255. Defaults to (0.05, 0.999).
+
+    Returns
+    -------
+    numpy.ndarray
+        The rescaled uint8 image.
+    """
+
+    low_quantile, high_quantile = np.quantile(image, q=quantiles)
+    if high_quantile == low_quantile:
+        # A blank image has no range to stretch, and would otherwise divide by zero
+        return np.zeros(image.shape, dtype=np.uint8)
+    image = np.clip(image.astype(np.float64), low_quantile, high_quantile)
+    return ((image - low_quantile) / (high_quantile - low_quantile) * 255).astype(np.uint8)
+
+
 def _read_image_core(
     image,
     full_size,
@@ -377,6 +403,7 @@ def read_image(
     positions_y_col = 'y',
     plot = True,
     plot_kwargs = None,
+    image_quantiles = (0.05, 0.999),
 ) -> TissueTagAnnotation:
     """
     Reads an H&E or fluorescent image and returns the image with optional enhancements. If
@@ -416,6 +443,9 @@ def read_image(
     plot_kwargs : dict, optional
         If provided, `plot` uses plot_10x_spatial_image (with `positions` overlaid) instead of a plain imshow,
         passing these as extra keyword arguments.
+    image_quantiles : tuple, optional
+        Quantiles used to rescale images that are not 8-bit (e.g. 16-bit TIFFs) to 8-bit: the lower quantile
+        maps to 0 and the upper to 255. Ignored for 8-bit images. Defaults to (0.05, 0.999).
 
     Returns
     -------
@@ -438,6 +468,8 @@ def read_image(
         print('found ppm in image metadata!, its - ' + str(ppm_image))
 
     im, ppm_out, full_width, full_height = _open_and_resize_image(path, ppm_image, ppm_out)
+    if im.mode in ('I', 'F') or im.mode.startswith('I;16'):
+        im = Image.fromarray(_quantile_rescale_image(np.array(im), image_quantiles))
     im = increase_contrast(im)
 
     if background_image_path:
@@ -445,6 +477,8 @@ def read_image(
         if full_width != full_width2 or full_height != full_height2:
             raise ValueError("Background image dimensions do not match the main image.")
 
+        if im2.mode in ('I', 'F') or im2.mode.startswith('I;16'):
+            im2 = Image.fromarray(_quantile_rescale_image(np.array(im2), image_quantiles))
         im2 = increase_contrast(im2)
         # virtual H&E
         im = simonson_vHE(np.array(im), np.array(im2))
@@ -776,11 +810,7 @@ def read_xenium(
     stacked_im = None
     for channel in fluorescence_channels:
         im, loaded_ppm, full_width, full_height = _open_and_resize_image(image_files[channel], fullres_ppm, ppm_out)
-        im = np.array(im)
-
-        low_quantile, high_quantile = np.quantile(im, q=image_quantiles)
-        im = np.clip(im.astype(np.float64), low_quantile, high_quantile)
-        im = ((im - low_quantile) / (high_quantile - low_quantile) * 255).astype(np.uint8)
+        im = _quantile_rescale_image(np.array(im), image_quantiles)
 
         im = Image.fromarray(im).convert("L")
 
