@@ -15,15 +15,20 @@ import gzip
 import tifffile
 import xml.etree.ElementTree as ET
 
+TissueTagAnnotationVersion = 2.0
+
 @dataclass
 class TissueTagAnnotation:
     image: np.ndarray
-    ppm: float
+    source_ppm: float|int
+    ppm: float|int
     label_image: Optional[np.ndarray] = None
     # Note that value 0 in label_image is a special value to indicate no annotation has been assigned
     annotation_map: Optional[dict] = None
     positions: Optional[pd.DataFrame] = None
     grid: Optional[pd.DataFrame] = None
+    uns: Optional[dict] = None
+    version: float = TissueTagAnnotationVersion
 
     def save_annotation(self, file_path):
         """
@@ -37,16 +42,20 @@ class TissueTagAnnotation:
         with h5py.File(file_path, 'w') as f:
             if self.image is not None:
                 f.create_dataset('image', data=self.image, compression='gzip')
+            if self.source_ppm is not None:
+                f.create_dataset('source_ppm', data=self.source_ppm)
             if self.ppm is not None:
                 f.create_dataset('ppm', data=self.ppm)
             if self.label_image is not None:
                 f.create_dataset('label_image', data=self.label_image, compression='gzip')
             if self.annotation_map is not None:
                 f.create_dataset('annotation_map', data=json.dumps(self.annotation_map))
+            if self.uns is not None:
+                f.create_dataset('uns', data=json.dumps(self.uns))
+            f.create_dataset('version', data=self.version)
         if self.positions is not None:
             self.positions.to_hdf(file_path, key="positions", mode="a")
-        if self.grid is not None:
-            self.grid.to_hdf(file_path, key="grid", mode="a")
+
 
     def update_annotation_map(self, new_annotation_map: dict) -> None:
         """
@@ -112,6 +121,7 @@ def load_annotation(file_path):
     """
     with h5py.File(file_path, 'r') as f:
         image = f['image'][:] if 'image' in f else None
+        source_ppm = f['source_ppm'][()] if 'source_ppm' in f else None
         ppm = f['ppm'][()] if 'ppm' in f else None
         label_image = f['label_image'][:] if 'label_image' in f else None
         annotation_map = json.loads(f['annotation_map'][()]) if 'annotation_map' in f else None
@@ -121,11 +131,27 @@ def load_annotation(file_path):
         grid = None
         if 'grid' in f:
             grid = pd.read_hdf(file_path, key="grid")
+        uns = json.loads(f['uns'][()]) if 'uns' in f else None
+        version = f['version'][:] if 'version' in f else None
 
+    if version < TissueTagAnnotationVersion:
+        print(f'> Loading an older version of TissueTagAnnotation object...')
+
+    # Required
     if image is not None:
         print(f'> loaded image - size - {str(image.shape)}')
+    else:
+        print("!!! image is missing")
+    if source_ppm is not None:
+        print(f'> loaded source ppm: {source_ppm}')
+    else:
+        print("!!! source ppm is missing")
     if ppm is not None:
         print(f'> loaded ppm: {ppm}')
+    else:
+        print("!!! ppm is missing")
+
+    # Optional
     if label_image is not None:
         print(f'> loaded label image - size - {str(label_image.shape)}')
     if annotation_map is not None:
@@ -135,7 +161,10 @@ def load_annotation(file_path):
         print('> loaded positions')
     if grid is not None:
         print('> loaded grid')
-    return TissueTagAnnotation(image, ppm, label_image, annotation_map, positions, grid)
+    if uns is not None:
+        print('> loaded uns')
+
+    return TissueTagAnnotation(image, source_ppm, ppm, label_image, annotation_map, positions, grid)
 
 
 def extract_ppm(tiff_file):
@@ -361,7 +390,7 @@ def _read_image_core(
     else:
         label_image, annotation_map = None, None
 
-    return TissueTagAnnotation(image=im, ppm=ppm_out, label_image=label_image, annotation_map=annotation_map, positions=positions)
+    return TissueTagAnnotation(image=im, source_ppm=ppm_fullres, ppm=ppm_out, label_image=label_image, annotation_map=annotation_map, positions=positions)
 
 
 def read_image(
