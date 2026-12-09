@@ -26,7 +26,6 @@ class TissueTagAnnotation:
     # Note that value 0 in label_image is a special value to indicate no annotation has been assigned
     annotation_map: Optional[dict] = None
     positions: Optional[pd.DataFrame] = None
-    grid: Optional[pd.DataFrame] = None
     uns: Optional[dict] = None
     version: float = ObjectVersion
 
@@ -55,8 +54,6 @@ class TissueTagAnnotation:
             f.create_dataset('version', data=self.version)
         if self.positions is not None:
             self.positions.to_hdf(file_path, key="positions", mode="a")
-        if self.grid is not None:
-            self.grid.to_hdf(file_path, key="grid", mode="a")
 
 
     def update_annotation_map(self, new_annotation_map: dict) -> None:
@@ -130,9 +127,6 @@ def load_annotation(file_path):
         positions = None
         if 'positions' in f:
             positions = pd.read_hdf(file_path, key="positions")
-        grid = None
-        if 'grid' in f:
-            grid = pd.read_hdf(file_path, key="grid")
         uns = json.loads(f['uns'][()]) if 'uns' in f else None
         version = f['version'][:] if 'version' in f else None
 
@@ -161,8 +155,6 @@ def load_annotation(file_path):
         print(annotation_map)
     if positions is not None:
         print('> loaded positions')
-    if grid is not None:
-        print('> loaded grid')
     if uns is not None:
         print('> loaded uns')
 
