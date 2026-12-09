@@ -15,7 +15,7 @@ import gzip
 import tifffile
 import xml.etree.ElementTree as ET
 
-TissueTagAnnotationVersion = 2.0
+ObjectVersion = 2.0
 
 @dataclass
 class TissueTagAnnotation:
@@ -28,7 +28,7 @@ class TissueTagAnnotation:
     positions: Optional[pd.DataFrame] = None
     grid: Optional[pd.DataFrame] = None
     uns: Optional[dict] = None
-    version: float = TissueTagAnnotationVersion
+    version: float = ObjectVersion
 
     def save_annotation(self, file_path):
         """
@@ -55,6 +55,8 @@ class TissueTagAnnotation:
             f.create_dataset('version', data=self.version)
         if self.positions is not None:
             self.positions.to_hdf(file_path, key="positions", mode="a")
+        if self.grid is not None:
+            self.grid.to_hdf(file_path, key="grid", mode="a")
 
 
     def update_annotation_map(self, new_annotation_map: dict) -> None:
@@ -134,7 +136,7 @@ def load_annotation(file_path):
         uns = json.loads(f['uns'][()]) if 'uns' in f else None
         version = f['version'][:] if 'version' in f else None
 
-    if version < TissueTagAnnotationVersion:
+    if version < ObjectVersion:
         print(f'> Loading an older version of TissueTagAnnotation object...')
 
     # Required
