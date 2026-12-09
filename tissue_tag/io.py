@@ -827,7 +827,7 @@ def read_xenium(
 
         del(im)
 
-    return _read_image_core(
+    tt_obj = _read_image_core(
         image=stacked_im,
         full_size=(full_width, full_height),
         ppm_fullres=1, # Special case as the Xenium cells already have the x,y value adjusted to the full resolution
@@ -841,6 +841,8 @@ def read_xenium(
         plot_kwargs=dict(target_diameter_um=0.5, dpi=300, blowup_size_um=320, technology="Xenium",
                           image_info=f"Output type: {image_output}", blowup_marker_multiplier=6),
     )
+    tt_obj.source_ppm = fullres_ppm
+    return tt_obj
 
 
 def simonson_vHE(dapi_image, eosin_image):
