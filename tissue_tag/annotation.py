@@ -864,7 +864,32 @@ def rgb_from_labels(tissue_tag_annotation):
     return labelimage_rgb
 
 
-def pixel_label_classifier(tissue_tag_annotation, classifier="RandomForest", threshold=None, downsampling_factor=1, plot=True, copy=False):
+def _ring_mean_features(features, ppm, ring_radii_um=(25, 100)):
+    """
+    Spatial context features: mean of every feature over concentric rings around each pixel
+    (e.g. 0-25 µm and 25-100 µm). Large disks are averaged on a downscaled copy for speed.
+    """
+    out, prev_mean, prev_area = [], None, 0.0
+    for radius in sorted(ring_radii_um):
+        r_px = radius * ppm
+        scale = max(1, int(r_px // 8))
+        small = features if scale == 1 else cv2.resize(features, None, fx=1 / scale, fy=1 / scale, interpolation=cv2.INTER_AREA)
+        r = max(int(np.ceil(r_px / scale)), 1)
+        yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+        kernel = ((xx ** 2 + yy ** 2) <= (r_px / scale) ** 2).astype(np.float32)
+        mean = np.stack([cv2.filter2D(small[..., c], cv2.CV_32F, kernel / kernel.sum(), borderType=cv2.BORDER_REFLECT)
+                         for c in range(features.shape[-1])], axis=-1)
+        if scale > 1:
+            mean = np.stack([cv2.resize(mean[..., c], features.shape[1::-1], interpolation=cv2.INTER_LINEAR)
+                             for c in range(mean.shape[-1])], axis=-1)
+        area = np.pi * r_px ** 2
+        out.append(mean if prev_mean is None else (mean * area - prev_mean * prev_area) / (area - prev_area))
+        prev_mean, prev_area = mean, area
+    return np.concatenate(out, axis=-1)
+
+
+def pixel_label_classifier(tissue_tag_annotation, classifier="RandomForest", threshold=None, downsampling_factor=1,
+                           context_radii_um=(25, 100), max_samples_per_class=20000, plot=True, copy=False):
     """
     A pixel classifier using all RGB channels as features.
 
@@ -878,6 +903,11 @@ def pixel_label_classifier(tissue_tag_annotation, classifier="RandomForest", thr
         Minimum probability score threshold for a pixel to be assigned a label by the random forest classifier.
     downsampling_factor: integer, optional
         Downsampling factor to resize image and label_image prior to running classifier. Default value of 1 means no downsampling is performed.
+    context_radii_um: sequence of float or None, optional
+        Outer radii (µm) of rings whose mean feature values are added as spatial context. Default (25, 100),
+        i.e. rings of 0-25 µm and 25-100 µm around each pixel. None disables context features.
+    max_samples_per_class: int or None, optional
+        Train on at most this many randomly sampled labelled pixels per class, so classes are balanced. Default 20000.
     plot: bool, optional
         Plot the resulting label_image after running the clasifier.
     copy: bool, optional
@@ -946,14 +976,29 @@ def pixel_label_classifier(tissue_tag_annotation, classifier="RandomForest", thr
     print("[INFO] Extracting features from all RGB channels...")
     features = features_func(image)  # Extract multiscale features for all channels at once
 
+    if context_radii_um:
+        ppm = tissue_tag_annotation.ppm * label_image.shape[0] / tissue_tag_annotation.label_image.shape[0]
+        print(f"[INFO] Adding spatial context features (ring means up to {sorted(context_radii_um)} µm)...")
+        features = np.concatenate([features, _ring_mean_features(features, ppm, context_radii_um)], axis=-1)
+
     del(image)
 
     print(f"[INFO] Training {classifier} classifier on RGB features...")
     if classifier == "RandomForest":
-        clf = RandomForestClassifier(n_estimators=50, n_jobs=-1, max_depth=10, max_samples=0.05)
+        clf = RandomForestClassifier(n_estimators=100, max_depth=20, min_samples_leaf=2, n_jobs=-1, random_state=42)
     elif classifier == "LogisticRegression":
         clf = LogisticRegression(n_jobs=-1, random_state=42)
-    clf = trainable_segmentation.fit_segmenter(label_image, features, clf)
+    # Train on a class-balanced random sample of labelled pixels (0 = unlabelled)
+    labels_flat = label_image.ravel()
+    rng = np.random.default_rng(42)
+    train_idx = []
+    for label in np.unique(labels_flat[labels_flat > 0]):
+        idx = np.flatnonzero(labels_flat == label)
+        if max_samples_per_class is not None and idx.size > max_samples_per_class:
+            idx = rng.choice(idx, max_samples_per_class, replace=False)
+        train_idx.append(idx)
+    train_idx = np.concatenate(train_idx)
+    clf.fit(features.reshape(-1, features.shape[-1])[train_idx], labels_flat[train_idx])
 
     print("[INFO] Predicting labels based on trained classifier...")
     if threshold is not None:
