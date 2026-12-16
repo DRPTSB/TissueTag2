@@ -22,6 +22,7 @@ class TissueTagAnnotation:
     image: np.ndarray
     source_ppm: float|int
     ppm: float|int
+    flipped_y: bool
     label_image: Optional[np.ndarray] = None
     # Note that value 0 in label_image is a special value to indicate no annotation has been assigned
     annotation_map: Optional[dict] = None
@@ -45,6 +46,8 @@ class TissueTagAnnotation:
                 f.create_dataset('source_ppm', data=self.source_ppm)
             if self.ppm is not None:
                 f.create_dataset('ppm', data=self.ppm)
+            if self.flipped_y is not None:
+                f.create_dataset('flipped_y', data=self.flipped_y)
             if self.label_image is not None:
                 f.create_dataset('label_image', data=self.label_image, compression='gzip')
             if self.annotation_map is not None:
@@ -122,6 +125,7 @@ def load_annotation(file_path):
         image = f['image'][:] if 'image' in f else None
         source_ppm = f['source_ppm'][()] if 'source_ppm' in f else None
         ppm = f['ppm'][()] if 'ppm' in f else None
+        flipped_y = f['flipped_y'][()] if 'flipped_y' in f else None
         label_image = f['label_image'][:] if 'label_image' in f else None
         annotation_map = json.loads(f['annotation_map'][()]) if 'annotation_map' in f else None
         positions = None
@@ -134,18 +138,26 @@ def load_annotation(file_path):
         print(f'> Loading an older version of TissueTagAnnotation object...')
 
     # Required
+    missing_required = []
     if image is not None:
         print(f'> loaded image - size - {str(image.shape)}')
     else:
-        print("!!! image is missing")
+        missing_required.append("image")
     if source_ppm is not None:
         print(f'> loaded source ppm: {source_ppm}')
     else:
-        print("!!! source ppm is missing")
+        missing_required.append("source ppm")
     if ppm is not None:
         print(f'> loaded ppm: {ppm}')
     else:
-        print("!!! ppm is missing")
+        missing_required.append("ppm")
+    if flipped_y is not None:
+        print(f'> loaded flipped y: {flipped_y}')
+    else:
+        missing_required.append("flipped y")
+
+    if missing_required:
+        print(f"!!! Warning: saved object contains missing fields required in latest object")
 
     # Optional
     if label_image is not None:
@@ -158,7 +170,7 @@ def load_annotation(file_path):
     if uns is not None:
         print('> loaded uns')
 
-    return TissueTagAnnotation(image, source_ppm, ppm, label_image, annotation_map, positions, grid)
+    return TissueTagAnnotation(image, source_ppm, ppm, flipped_y, label_image, annotation_map, positions, uns)
 
 
 def extract_ppm(tiff_file):
@@ -384,7 +396,7 @@ def _read_image_core(
     else:
         label_image, annotation_map = None, None
 
-    return TissueTagAnnotation(image=im, source_ppm=ppm_fullres, ppm=ppm_out, label_image=label_image, annotation_map=annotation_map, positions=positions)
+    return TissueTagAnnotation(image=im, source_ppm=ppm_fullres, ppm=ppm_out, flipped_y=flip_y_axis, label_image=label_image, annotation_map=annotation_map, positions=positions)
 
 
 def read_image(
