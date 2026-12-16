@@ -132,9 +132,9 @@ def load_annotation(file_path):
         if 'positions' in f:
             positions = pd.read_hdf(file_path, key="positions")
         uns = json.loads(f['uns'][()]) if 'uns' in f else None
-        version = f['version'][:] if 'version' in f else None
+        version = f['version'][()] if 'version' in f else None
 
-    if version < ObjectVersion:
+    if version is None or version < ObjectVersion:
         print(f'> Loading an older version of TissueTagAnnotation object...')
 
     # Required
