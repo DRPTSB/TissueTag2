@@ -1463,7 +1463,7 @@ def assign_annotation_label_to_positions(tissue_tag_annotation, annotation_colum
     Returns
     -------
     None | TissueTagAnnotation
-        TissueTagAnnotation object with updated positions data frame if copy is True,otherwise None.
+        TissueTagAnnotation object with updated positions data frame if copy is True, otherwise None.
     """
     if tissue_tag_annotation.label_image is None:
         raise ValueError("Label image is missing. Please annotate the image first.")
@@ -1480,6 +1480,57 @@ def assign_annotation_label_to_positions(tissue_tag_annotation, annotation_colum
     tissue_tag_annotation.positions[annotation_column] = get_annotations_for_objects(tissue_tag_annotation, coord_df)
 
     return tissue_tag_annotation if copy else None
+
+
+def assign_annotation_label_to_coordinates(tissue_tag_annotation, coord_df, x_col='x', y_col='y', annotation_column='annotation', copy=False):
+    """
+    Assign annotation to each position in a user supplied data frame based on x,y co-ordinates in the original
+    (full resolution) image space.
+
+    Parameters
+    ----------
+    tissue_tag_annotation : TissueTagAnnotation
+        TissueTagAnnotation object with label_image.
+    coord_df : pandas.DataFrame
+        DataFrame object containing x,y coordinates of positions in pixels of the original image (i.e. at source_ppm).
+    x_col, y_col : str, optional
+        Column names to read x/y coordinates from in `coord_df`. Defaults to "x"/"y".
+    annotation_column : str, optional
+        Column name for the annotation values. Default is 'annotation'.
+    copy: bool, optional
+        Return a copy of coord_df rather than updating the original data frame.
+
+    Returns
+    -------
+    None | pandas.DataFrame
+        coord_df with the annotation_column added if copy is True, otherwise None.
+    """
+    if tissue_tag_annotation.label_image is None:
+        raise ValueError("Label image is missing. Please annotate the image first.")
+
+    if tissue_tag_annotation.annotation_map is None:
+        raise ValueError("Annotation map is missing. Please provide an annotation map.")
+
+    if tissue_tag_annotation.source_ppm is None or tissue_tag_annotation.ppm is None:
+        raise ValueError("source_ppm is missing. Please set source_ppm to the full resolution image ppm.")
+
+    if tissue_tag_annotation.flipped_y is None:
+        raise ValueError("flipped_y is missing. Please set flipped_y to match how the image was loaded.")
+
+    if x_col not in coord_df.columns or y_col not in coord_df.columns:
+        raise ValueError(f"Coordinate columns '{x_col}' and/or '{y_col}' are missing from the data frame.")
+
+    pxl_col = coord_df[x_col] / tissue_tag_annotation.source_ppm * tissue_tag_annotation.ppm
+    if tissue_tag_annotation.flipped_y:
+        pxl_row = (tissue_tag_annotation.image.shape[0] - 1) - coord_df[y_col] / tissue_tag_annotation.source_ppm * tissue_tag_annotation.ppm
+    else:
+        pxl_row = coord_df[y_col] / tissue_tag_annotation.source_ppm * tissue_tag_annotation.ppm
+
+    scaled_coord_df = pd.DataFrame({"x": pxl_row, "y": pxl_col})
+    coord_df = coord_df.copy() if copy else coord_df
+    coord_df[annotation_column] = get_annotations_for_objects(tissue_tag_annotation, scaled_coord_df)
+
+    return coord_df if copy else None
 
 
 def plot_cell_label_annotations(tissue_tag_annotation, cell_diameter=5.0, annotation_column='annotation', alpha=0.8):
