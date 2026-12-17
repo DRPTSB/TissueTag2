@@ -157,7 +157,7 @@ def load_annotation(file_path):
         missing_required.append("flipped y")
 
     if missing_required:
-        print(f"!!! Warning: saved object contains missing fields required in latest object")
+        print(f"!!! Warning: saved object contains missing fields required in latest object: {",".join(missing_required)}")
 
     # Optional
     if label_image is not None:
