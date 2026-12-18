@@ -1243,9 +1243,11 @@ def gene_labels_from_adata(adata, gene_markers, tissue_tag_annotation, diameter,
     Parameters
     ----------
     adata : AnnData
-        Pre-loaded AnnData object containing gene expression data.
+        Pre-loaded AnnData object containing gene expression data (raw counts in adata.X).
     gene_markers : dict
         Dictionary mapping annotation to pairs of marker genes and number of spots to assign.
+        Genes joined with "+" (e.g. "Mbp+Plp1") are log1p-transformed, z-scored and averaged per spot,
+        and the top spots by this mean score are assigned.
     tissue_tag_annotation : TissueTagAnnotation
         TissueTagAnnotation object with image and annotation map.
     diameter : float
@@ -1256,6 +1258,7 @@ def gene_labels_from_adata(adata, gene_markers, tissue_tag_annotation, diameter,
         Spacing between background spots. Default is 10.
     normalize : bool
         if to normalize gene expression by default parametres calculated by - scanpy.pp.normalize_total()
+        Skipped with a warning if adata.X does not look like raw counts.
     unassigned_colour : str, optional
         Color for unassigned labels. Default is "yellow".
     intensity_threshold: int, optional
@@ -1307,7 +1310,11 @@ def gene_labels_from_adata(adata, gene_markers, tissue_tag_annotation, diameter,
     labels[mask] = tissue_tag_annotation.label_image[mask]  # add old labels if these are not empty
 
     if normalize:
-        normalize_total(adata)
+        X = adata.X[:1000]
+        if np.all(np.mod(X.data if issparse(X) else X, 1) == 0):  # raw counts are whole numbers
+            normalize_total(adata)
+        else:
+            print("⚠️ adata.X does not look like raw counts - skipping normalization.")
 
     # Assign labels based on gene expression
     for label, gene_list in gene_markers.items():
@@ -1321,16 +1328,24 @@ def gene_labels_from_adata(adata, gene_markers, tissue_tag_annotation, diameter,
         combined_gene_indices = []
 
         for gene, top_n in gene_list:
-            GeneIndex = np.where(adata.var_names.str.fullmatch(gene))[0]
-            if GeneIndex.size == 0:
-                print(f"Warning: Gene {gene} not found in AnnData. Skipping.")
+            genes = [g.strip() for g in gene.split("+")]
+            idx = [np.where(adata.var_names.str.fullmatch(g))[0] for g in genes]
+            if any(i.size == 0 for i in idx):
+                print(f"Warning: genes {[g for g, i in zip(genes, idx) if i.size == 0]} not found in AnnData. Skipping them.")
+            idx = [i[0] for i in idx if i.size]
+            if not idx:
                 continue
-            elif GeneIndex.size > 1:
-                print(f"Warning: Gene {gene} appears {GeneIndex.size} times in var_names. Using the first.")
-
-            gene_column = adata.X[:, GeneIndex[0]]
-            GeneData = (gene_column.toarray() if issparse(gene_column) else np.asarray(gene_column)).ravel()
-            nonzero_indices = np.where(GeneData > 0)[0]
+            expression = adata.X[:, idx]
+            expression = expression.toarray() if issparse(expression) else np.asarray(expression)
+            if len(genes) > 1:  # "geneA+geneB": mean z-score of log1p expression
+                expression = np.log1p(expression)
+                sd = expression.std(axis=0)
+                sd[sd == 0] = 1
+                z_scores = (expression - expression.mean(axis=0)) / sd  # z-score each gene across spots
+                GeneData = z_scores.mean(axis=1)  # mean z-score per spot
+            else:
+                GeneData = expression[:, 0]
+            nonzero_indices = np.where((expression > 0).any(axis=1))[0]
 
             if len(nonzero_indices) == 0:
                 print(f"Warning: No non-zero expression for gene {gene}. Skipping.")
@@ -1344,7 +1359,7 @@ def gene_labels_from_adata(adata, gene_markers, tissue_tag_annotation, diameter,
 
             # Shuffle, then sort by expression descending. The stable sort keeps the shuffled order
             # within equal expression levels, which avoids spatial artifacts when picking the top N.
-            gene_df_sorted = gene_df.sample(frac=1).sort_values("expression", ascending=False, kind="stable")
+            gene_df_sorted = gene_df.sample(frac=1, random_state=0).sort_values("expression", ascending=False, kind="stable")
 
             # Take top N
             actual_top_n = min(top_n, len(gene_df_sorted))
